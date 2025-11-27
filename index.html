@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Glitch Sokoban: Robust</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+
+        body {
+            background-color: #222;
+            color: #eee;
+            font-family: 'Press Start 2P', cursive;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            margin: 0;
+            overflow: hidden;
+            user-select: none;
+        }
+
+        h1 { 
+            font-size: 20px; 
+            margin-bottom: 20px; 
+            text-transform: uppercase; 
+            text-shadow: 2px 2px #000; 
+            color: #f0f; 
+        }
+
+        #game-container {
+            position: relative;
+            border: 4px solid #fff;
+            box-shadow: 0 0 20px rgba(255, 0, 255, 0.2);
+            background: #000;
+            line-height: 0;
+        }
+
+        canvas {
+            display: block;
+            image-rendering: pixelated; 
+        }
+
+        .controls {
+            margin-top: 20px;
+            display: flex;
+            gap: 15px;
+        }
+
+        /* Use a label for the upload button - more reliable cross-browser than JS click triggers */
+        .btn {
+            font-family: 'Press Start 2P', cursive;
+            background: #444;
+            border: 2px solid #fff;
+            color: #fff;
+            padding: 10px 15px;
+            cursor: pointer;
+            font-size: 10px;
+            transition: all 0.1s;
+            display: inline-block;
+            text-align: center;
+        }
+
+        .btn:hover { background: #f0f; color: #000; }
+        .btn:active { transform: translateY(2px); }
+
+        #uploadInput { display: none; }
+        
+        .instructions {
+            margin-top: 15px;
+            font-size: 10px;
+            color: #888;
+            text-align: center;
+            line-height: 1.6;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>Pixel Distorter</h1>
+
+    <div id="game-container">
+        <canvas id="gameCanvas" width="512" height="512"></canvas>
+    </div>
+
+    <div class="instructions">
+        ARROWS to Move & Push | SPACE to Scramble<br>
+        (50% of image removed)
+    </div>
+
+    <div class="controls">
+        <!-- Direct Label Trigger for File Input -->
+        <label for="uploadInput" class="btn">Upload Image</label>
+        <input type="file" id="uploadInput" accept="image/*">
+        
+        <button id="downloadBtn" class="btn">Save Distorted</button>
+        <button id="resetBtn" class="btn">Reset</button>
+    </div>
+
+<script>
+    /* --- CONFIGURATION --- */
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const uploadInput = document.getElementById('uploadInput');
+    
+    const GRID_SIZE = 16; 
+    
+    let player = { x: 0, y: 0, dir: 'down', frame: 0, isPushing: false };
+    let tiles = []; 
+    let sourceImage = null;
+    let isGameRunning = false;
+    let currentTileW = 32; 
+    let currentTileH = 32;
+
+    /* --- INITIALIZATION --- */
+    function init() {
+        ctx.fillStyle = "#111";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        
+        ctx.fillStyle = "#f0f";
+        ctx.font = "16px 'Press Start 2P'";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("UPLOAD AN IMAGE", canvas.width/2, canvas.height/2 - 15);
+        ctx.fillStyle = "#fff";
+        ctx.fillText("TO START", canvas.width/2, canvas.height/2 + 15);
+    }
+
+    function drawLoading() {
+        ctx.fillStyle = "#000";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = "#ff0";
+        ctx.font = "16px 'Press Start 2P'";
+        ctx.textAlign = "center";
+        ctx.fillText("PROCESSING...", canvas.width/2, canvas.height/2);
+    }
+
+    /* --- INPUT HANDLING --- */
+    
+    // Reset input logic: Ensure we can select the same file twice
+    uploadInput.onclick = function() {
+        this.value = null;
+    };
+
+    uploadInput.onchange = function(e) {
+        const file = e.target.files[0];
+        if(!file) return;
+
+        drawLoading(); // Immediate feedback
+
+        const reader = new FileReader();
+        reader.onload = function(event) {
+            const img = new Image();
+            img.onload = () => {
+                try {
+                    startNewGame(img);
+                } catch(err) {
+                    console.error(err);
+                    alert("Error processing image. Try another.");
+                    init();
+                }
+            };
+            img.onerror = () => {
+                alert("Could not load image data.");
+                init();
+            };
+            img.src = event.target.result;
+        };
+        reader.readAsDataURL(file);
+    };
+
+    /* --- GAME LOGIC --- */
+
+    function startNewGame(img) {
+        sourceImage = img;
+        
+        const MAX_SIZE = 600;
+
+        // Scaling Math
+        const scale = Math.min(MAX_SIZE / img.width, MAX_SIZE / img.height);
+        const proposedW = img.width * scale;
+        const proposedH = img.height * scale;
+
+        currentTileW = Math.max(1, Math.floor(proposedW / GRID_SIZE));
+        currentTileH = Math.max(1, Math.floor(proposedH / GRID_SIZE));
+
+        canvas.width = currentTileW * GRID_SIZE;
+        canvas.height = currentTileH * GRID_SIZE;
+
+        tiles = [];
+        const srcTileW = img.width / GRID_SIZE;
+        const srcTileH = img.height / GRID_SIZE;
+
+        // Build Full Grid
+        for(let y = 0; y < GRID_SIZE; y++) {
+            for(let x = 0; x < GRID_SIZE; x++) {
+                tiles.push({
+                    x: x, 
+                    y: y, 
+                    srcX: x * srcTileW,
+                    srcY: y * srcTileH,
+                    srcW: srcTileW,
+                    srcH: srcTileH,
+                    isEmpty: false
+                });
+            }
+        }
+
+        // --- 50% VOID LOGIC ---
+        const totalTiles = GRID_SIZE * GRID_SIZE;
+        const voidCount = Math.floor(totalTiles * 0.50);
+        
+        let deleted = 0;
+        let safetyCounter = 0; // Prevent infinite loops
+
+        while(deleted < voidCount && safetyCounter < 5000) {
+            const randIndex = Math.floor(Math.random() * tiles.length);
+            if(!tiles[randIndex].isEmpty) {
+                tiles[randIndex].isEmpty = true;
+                deleted++;
+            }
+            safetyCounter++;
+        }
+        // ----------------------
+
+        // Reset Player
+        player.x = Math.floor(GRID_SIZE / 2);
+        player.y = Math.floor(GRID_SIZE / 2);
+        player.dir = 'down';
+        player.frame = 0;
+
+        // Ensure player is safe
+        const playerTile = getTileAt(player.x, player.y);
+        if(playerTile) playerTile.isEmpty = true;
+
+        isGameRunning = true;
+        draw();
+    }
+
+    function getTileAt(x, y) {
+        return tiles.find(t => t.x === x && t.y === y && !t.isEmpty);
+    }
+
+    function isValid(x, y) {
+        return x >= 0 && x < GRID_SIZE && y >= 0 && y < GRID_SIZE;
+    }
+
+    // Movement
+    document.addEventListener('keydown', (e) => {
+        if(!isGameRunning) return;
+        if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown',' '].includes(e.key)) e.preventDefault();
+
+        let dx = 0, dy = 0;
+        let moved = false;
+
+        if (e.key === "ArrowLeft") { dx = -1; player.dir = 'left'; moved = true; }
+        if (e.key === "ArrowRight") { dx = 1; player.dir = 'right'; moved = true; }
+        if (e.key === "ArrowUp") { dy = -1; player.dir = 'up'; moved = true; }
+        if (e.key === "ArrowDown") { dy = 1; player.dir = 'down'; moved = true; }
+        
+        if (e.key === " ") { scrambleBoard(); draw(); return; }
+
+        if (moved) attemptMove(dx, dy);
+    });
+
+    function attemptMove(dx, dy) {
+        const newX = player.x + dx;
+        const newY = player.y + dy;
+        player.isPushing = false;
+
+        if (!isValid(newX, newY)) return; 
+
+        const targetTile = getTileAt(newX, newY);
+
+        if (!targetTile) {
+            player.x = newX;
+            player.y = newY;
+            player.frame = (player.frame + 1) % 2;
+        } else {
+            const pushX = newX + dx;
+            const pushY = newY + dy;
+
+            if (isValid(pushX, pushY) && !getTileAt(pushX, pushY)) {
+                targetTile.x = pushX;
+                targetTile.y = pushY;
+                player.x = newX;
+                player.y = newY;
+                player.isPushing = true;
+                player.frame = (player.frame + 1) % 2;
+            }
+        }
+        draw();
+    }
+
+    function scrambleBoard() {
+        for(let t of tiles) {
+            if(!t.isEmpty && Math.random() > 0.5) {
+               t.x = Math.floor(Math.random() * GRID_SIZE); 
+               t.y = Math.floor(Math.random() * GRID_SIZE); 
+            }
+        }
+    }
+
+    /* --- DRAWING --- */
+    function draw() {
+        ctx.fillStyle = "#111";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        tiles.forEach(t => {
+            if (!t.isEmpty) {
+                ctx.drawImage(
+                    sourceImage, 
+                    t.srcX, t.srcY, t.srcW, t.srcH, 
+                    t.x * currentTileW, t.y * currentTileH, 
+                    currentTileW + 1, currentTileH + 1
+                );
+            }
+        });
+
+        drawCharacter(player.x, player.y);
+    }
+
+    function drawCharacter(gridX, gridY) {
+        const cx = gridX * currentTileW;
+        const cy = gridY * currentTileH;
+        const ref = 32; 
+
+        function r(rx, ry, rw, rh, color) {
+            ctx.fillStyle = color;
+            ctx.fillRect(
+                cx + (rx/ref * currentTileW), 
+                cy + (ry/ref * currentTileH), 
+                (rw/ref * currentTileW), 
+                (rh/ref * currentTileH)
+            );
+        }
+
+        const skin = "#fcc";
+        const shirt = "#36f"; 
+        const pants = "#888";
+
+        // Shadow
+        ctx.fillStyle = "rgba(0,0,0,0.5)";
+        ctx.beginPath();
+        ctx.ellipse(cx + currentTileW/2, cy + currentTileH - (2/ref*currentTileH), currentTileW/3, currentTileH/6, 0, 0, Math.PI*2);
+        ctx.fill();
+
+        // Legs
+        const legOffset = player.frame === 0 ? 0 : 4;
+        if(player.dir === 'left' || player.dir === 'right') {
+            const spread = player.isPushing ? 8 : 4;
+            r(12 - spread/2 + legOffset, 22, 6, 8, pants); 
+            r(12 + spread/2 - legOffset, 22, 6, 8, pants);
+        } else {
+            r(10, 22, 5, 8, pants); 
+            r(17, 22, 5, 8, pants);
+        }
+
+        r(10, 12, 12, 10, shirt); // Body
+        r(8, 2, 16, 10, skin); // Head
+        r(8, 0, 16, 4, "#a52"); // Hair
+
+        const eyeColor = "#000";
+        if(player.dir === 'down') {
+            r(11, 5, 2, 2, eyeColor); r(19, 5, 2, 2, eyeColor);
+        } else if (player.dir === 'right') {
+            r(20, 5, 2, 2, eyeColor); r(22, 2, 2, 10, "#a52"); 
+        } else if (player.dir === 'left') {
+            r(10, 5, 2, 2, eyeColor); r(8, 2, 2, 10, "#a52"); 
+        }
+
+        if(player.isPushing) {
+            if(player.dir === 'right') r(18, 14, 10, 4, skin);
+            if(player.dir === 'left') r(4, 14, 10, 4, skin);
+            if(player.dir === 'up') { r(6, 10, 4, 8, skin); r(22, 10, 4, 8, skin); }
+            if(player.dir === 'down') { r(10, 16, 12, 4, skin); }
+        } else {
+            r(8, 12, 3, 9, skin); r(21, 12, 3, 9, skin);
+        }
+    }
+
+    document.getElementById('downloadBtn').onclick = () => {
+        if(!sourceImage) return;
+        ctx.fillStyle = "#000"; 
+        ctx.fillRect(0,0, canvas.width, canvas.height);
+        tiles.forEach(t => {
+            if (!t.isEmpty) {
+                ctx.drawImage(sourceImage, t.srcX, t.srcY, t.srcW, t.srcH, t.x * currentTileW, t.y * currentTileH, currentTileW + 1, currentTileH + 1);
+            }
+        });
+        const link = document.createElement('a');
+        link.download = 'pixel-distort.png';
+        link.href = canvas.toDataURL();
+        link.click();
+        draw();
+    };
+
+    document.getElementById('resetBtn').onclick = () => {
+        if(sourceImage) startNewGame(sourceImage);
+    };
+
+    init();
+</script>
+</body>
+</html>
